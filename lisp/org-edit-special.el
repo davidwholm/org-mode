@@ -862,6 +862,9 @@ When in a fixed-width region, call `org-edit-fixed-width-region'.
 When in an export block, call `org-edit-export-block'.
 When in a comment block, call `org-edit-comment-block'.
 When in a LaTeX environment, call `org-edit-latex-environment'.
+When in a Typst block, call `org-edit-typst-block'.
+When on a Typst call, call `org-edit-typst-call'.
+When on Typst math, call `org-edit-typst-fragment'.
 When at an INCLUDE, SETUPFILE or BIBLIOGRAPHY keyword, visit the included file.
 When at a footnote reference, call `org-edit-footnote-reference'.
 When at a planning line call, `org-deadline' and/or `org-schedule'.
@@ -910,6 +913,8 @@ Otherwise, return a user error."
       (`comment-block (org-edit-comment-block))
       (`fixed-width (org-edit-fixed-width-region))
       (`latex-environment (org-edit-latex-environment))
+      (`typst-block (org-edit-typst-block))
+      (`typst-call (org-edit-typst-call))
       (`planning
        (let ((proplist (cadr element)))
          (mapc #'call-interactively
@@ -925,6 +930,7 @@ Otherwise, return a user error."
 	   (`footnote-reference (org-edit-footnote-reference))
 	   (`inline-src-block (org-edit-inline-src-code))
 	   (`latex-fragment (org-edit-latex-fragment))
+	   (`typst-fragment (org-edit-typst-fragment))
 	   (`timestamp (if (eq 'inactive (org-element-property :type context))
 			   (call-interactively #'org-timestamp-inactive)
 			 (call-interactively #'org-timestamp)))

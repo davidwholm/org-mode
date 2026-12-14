@@ -372,7 +372,7 @@ where BEG and END are buffer positions and CONTENTS is a string."
 	     (end (progn (goto-char (org-element-end datum))
 			 (search-backward "}" (line-beginning-position) t))))
 	 (list beg end (buffer-substring-no-properties beg end))))
-      ((eq type 'latex-fragment)
+      ((memq type '(latex-fragment typst-fragment))
        (let ((beg (org-element-begin datum))
 	     (end (org-with-point-at (org-element-end datum)
 		    (skip-chars-backward " \t")
@@ -382,14 +382,15 @@ where BEG and END are buffer positions and CONTENTS is a string."
        (let ((beg (org-element-contents-begin datum))
 	     (end (org-element-contents-end datum)))
 	 (list beg end (buffer-substring-no-properties beg end))))
-      ((memq type '(example-block export-block src-block comment-block))
+      ((memq type '(example-block export-block src-block comment-block
+                                  typst-block))
        (list (progn (goto-char (org-element-post-affiliated datum))
 		    (line-beginning-position 2))
 	     (progn (goto-char (org-element-end datum))
 		    (skip-chars-backward " \r\t\n")
 		    (line-beginning-position 1))
 	     (org-element-property :value datum)))
-      ((memq type '(fixed-width latex-environment table))
+      ((memq type '(fixed-width latex-environment table typst-call))
        (let ((beg (org-element-post-affiliated datum))
 	     (end (progn (goto-char (org-element-end datum))
 			 (skip-chars-backward " \r\t\n")
@@ -502,7 +503,7 @@ Assume point is in the corresponding edit buffer."
 	    org-src--content-indentation
 	  0)))
    ;; PRESERVE-FL
-   (eq org-src--source-type 'latex-fragment)
+   (memq org-src--source-type '(latex-fragment typst-fragment))
    ;; TAB-WIDTH
    org-src--tab-width
    ;; WRITE-BACK
@@ -580,7 +581,7 @@ Leave point in edit buffer."
                                    invisible nil
                                    intangible nil
                                    syntax-table nil ))
-	(let ((lf (eq type 'latex-fragment)))
+	(let ((lf (memq type '(latex-fragment typst-fragment))))
           (unless preserve-ind (org-do-remove-indentation (and lf block-ind) lf)))
 	(set-buffer-modified-p nil)
 	(setq buffer-file-name nil)
@@ -1187,6 +1188,89 @@ Throw an error when not at such a table."
 	 (when (org-element-lineage context 'table-cell)
 	   (while (search-forward "\n" nil t) (replace-match " "))))
        contents))
+    t))
+
+(defun org-src--typst-mode ()
+  "Return the major mode for editing Typst, see `org-src-lang-modes'."
+  (org-src-get-lang-mode-if-bound "typst" #'fundamental-mode t))
+
+(defun org-edit-typst-fragment ()
+  "Edit Typst math at point.
+\\<org-src-mode-map>
+The math, with its dollar signs, is copied into a new buffer in the
+major mode associated to \"typst\" in `org-src-lang-modes'.  When
+done, exit with `\\[org-edit-src-exit]'."
+  (interactive nil org-mode)
+  (let ((context (org-element-context)))
+    (unless (and (org-element-type-p context 'typst-fragment)
+		 (org-src--on-datum-p context))
+      (user-error "Not on Typst math"))
+    (let* ((contents
+	    (buffer-substring-no-properties
+	     (org-element-begin context)
+	     (- (org-element-end context)
+		(org-element-post-blank context))))
+	   (l (length contents)))
+      ;; Make the dollar signs read-only.
+      (add-text-properties 0 1
+			   (list 'read-only "Cannot edit Typst math delimiter"
+				 'front-sticky t
+				 'rear-nonsticky t)
+			   contents)
+      (add-text-properties (1- l) l
+			   (list 'read-only "Cannot edit Typst math delimiter"
+				 'front-sticky nil
+				 'rear-nonsticky nil)
+			   contents)
+      (org-src--edit-element
+       context
+       (org-src--construct-edit-buffer-name (buffer-name) "Typst math")
+       (org-src--typst-mode)
+       (lambda ()
+	 ;; Blank lines would end the paragraph.
+	 (while (re-search-forward "\n[ \t]*\n" nil t) (replace-match "\n"))
+	 ;; If within a table a newline would disrupt the structure,
+	 ;; so remove newlines.
+	 (goto-char (point-min))
+	 (when (org-element-lineage context 'table-cell)
+	   (while (search-forward "\n" nil t) (replace-match " "))))
+       contents))
+    t))
+
+(defun org-edit-typst-call ()
+  "Edit the Typst call at point, like \"#figure(...)\".
+\\<org-src-mode-map>
+The call is copied into a new buffer in the major mode associated
+to \"typst\" in `org-src-lang-modes'.  When done, exit with
+`\\[org-edit-src-exit]'."
+  (interactive nil org-mode)
+  (let ((element (org-element-at-point)))
+    (unless (and (org-element-type-p element 'typst-call)
+		 (org-src--on-datum-p element))
+      (user-error "Not on a Typst call"))
+    (org-src--edit-element
+     element
+     (org-src--construct-edit-buffer-name (buffer-name) "Typst call")
+     (org-src--typst-mode)
+     t)
+    t))
+
+(defun org-edit-typst-block ()
+  "Edit the Typst block at point.
+\\<org-src-mode-map>
+The contents of the block are copied into a new buffer in the
+major mode associated to \"typst\" in `org-src-lang-modes'.  When
+done, exit with `\\[org-edit-src-exit]'."
+  (interactive nil org-mode)
+  (let ((element (org-element-at-point)))
+    (unless (and (org-element-type-p element 'typst-block)
+		 (org-src--on-datum-p element))
+      (user-error "Not in a Typst block"))
+    (org-src--edit-element
+     element
+     (org-src--construct-edit-buffer-name (buffer-name) "Typst")
+     (org-src--typst-mode)
+     (lambda () (org-escape-code-in-region (point-min) (point-max))))
     t))
 
 (defun org-edit-latex-environment ()
