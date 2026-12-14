@@ -123,11 +123,11 @@ TEXT may contain \"<point>\", as in `org-test-with-temp-text'."
                 (org-element-type (org-element-context)))))
   ;; STARTUP options.
   (should (eq 'typst-fragment
-              (org-test-with-temp-text "#+STARTUP: typstmath\n<point>$ x $"
+              (org-test-with-temp-text "#+STARTUP: typst\n<point>$ x $"
                 (org-mode-restart)
                 (org-element-type (org-element-context)))))
   (should (eq 'latex-fragment
-              (org-test-with-temp-text "#+STARTUP: latexmath\n<point>$x$"
+              (org-test-with-temp-text "#+STARTUP: latex\n<point>$x$"
                 (setq-local org-element-typst-math t)
                 (org-mode-restart)
                 (org-element-type (org-element-context)))))

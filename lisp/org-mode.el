@@ -445,8 +445,8 @@ but the stars and the body are.")
     ("beamer" org-startup-with-beamer-mode t)
     ("entitiespretty" org-pretty-entities t)
     ("entitiesplain" org-pretty-entities nil)
-    ("typstmath" org-element-typst-math t)
-    ("latexmath" org-element-typst-math nil))
+    ("typst" org-element-typst-math t)
+    ("latex" org-element-typst-math nil))
   "Variable associated with STARTUP options for Org.
 Each element is a list of three items: the startup options (as written
 in the #+STARTUP line), the corresponding variable, and the value to set

@@ -356,7 +356,7 @@ You need to reload Org or to restart Emacs after customizing this."
 	    (plist :tag "Face property list"))
 	   (option (const verbatim)))))
 
-(defvar org-protecting-blocks '("src" "example" "export")
+(defvar org-protecting-blocks '("src" "example" "export" "typst")
   "Blocks that contain text that is quoted, i.e. not processed as Org syntax.
 This is needed for font-lock setup.")
 
@@ -878,7 +878,12 @@ Result depends on variable `org-highlight-latex-and-related'."
                                (plist-get org-latex-preview-appearance-options :matchers))))
 	     (delq nil
 		   (mapcar (lambda (x)
-			     (and (member (car x) matchers) (nth 1 x)))
+			     (and (member (car x) matchers)
+                                  ;; With Typst math, "$" is Typst.
+                                  (not (and (bound-and-true-p
+                                             org-element-typst-math)
+                                            (string-prefix-p "$" (car x))))
+                                  (nth 1 x)))
 			   org-latex-regexps)))))
 	(re-entities
 	 (when (memq 'entities org-highlight-latex-and-related)

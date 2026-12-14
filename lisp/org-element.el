@@ -1115,7 +1115,7 @@ math, and \"\\$\" a literal dollar sign.  Lines starting with a
 Typst call, like \"#figure(...)\", are `typst-call' elements.
 \"\\(...\\)\" and \"\\[...\\]\" stay LaTeX.
 
-Set it per file with \"#+STARTUP: typstmath\" (or \"latexmath\"),
+Set it per file with \"#+STARTUP: typst\" (or \"latex\"),
 or as a file-local variable."
   :group 'org-structure
   :package-version '(Org . "10.0")
@@ -1132,7 +1132,17 @@ NEWVAL, OPERATION and WHERE are as in `add-variable-watcher'."
           (when (and (derived-mode-p 'org-mode)
                      (not (eq (and newval t)
                               (and org-element-typst-math t))))
-            (org-element-cache-reset)))
+            (org-element-cache-reset)
+            ;; "$" changes meaning for highlighting too, once the
+            ;; variable is set.
+            (when (fboundp 'org-compute-latex-and-related-regexp)
+              (run-at-time 0 nil
+                           (lambda (buf)
+                             (when (buffer-live-p buf)
+                               (with-current-buffer buf
+                                 (org-compute-latex-and-related-regexp)
+                                 (font-lock-flush))))
+                           where))))
       (unless where (org-element-cache-reset 'all)))))
 (add-variable-watcher 'org-element-typst-math
                       #'org-element--typst-math-watcher)
