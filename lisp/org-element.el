@@ -1106,6 +1106,37 @@ original string length.")
 This list is non-nil, when a single regexp would be too long to match
 all the possible targets, exceeding Emacs's regexp length limit.")
 
+;;;###autoload
+(defcustom org-element-typst-math nil
+  "Non-nil means that math in this buffer is written in Typst.
+Then \"$\" starts a `typst-fragment' instead of a `latex-fragment',
+following Typst's rules: \"$x$\" is inline math, \"$ x $\" display
+math, and \"\\$\" a literal dollar sign.  Lines starting with a
+Typst call, like \"#figure(...)\", are `typst-call' elements.
+\"\\(...\\)\" and \"\\[...\\]\" stay LaTeX.
+
+Set it per file with \"#+STARTUP: typstmath\" (or \"latexmath\"),
+or as a file-local variable."
+  :group 'org-structure
+  :package-version '(Org . "10.0")
+  :type 'boolean
+  :safe #'booleanp)
+(make-variable-buffer-local 'org-element-typst-math)
+
+(defun org-element--typst-math-watcher (_symbol newval operation where)
+  "Reset the parser cache when `org-element-typst-math' changes.
+NEWVAL, OPERATION and WHERE are as in `add-variable-watcher'."
+  (when (memq operation '(set makunbound let unlet))
+    (if (buffer-live-p where)
+        (with-current-buffer where
+          (when (and (derived-mode-p 'org-mode)
+                     (not (eq (and newval t)
+                              (and org-element-typst-math t))))
+            (org-element-cache-reset)))
+      (unless where (org-element-cache-reset 'all)))))
+(add-variable-watcher 'org-element-typst-math
+                      #'org-element--typst-math-watcher)
+
 (defvar org-link-types-re nil
   "Matches a link that has a url-like prefix like \"http:\".")
 
@@ -1209,6 +1240,8 @@ This should be called after the variable `org-link-parameters' has changed."
 		"-\\{5,\\}[ \t]*$" "\\|"
 		;; LaTeX environments.
 		"\\\\begin{\\([A-Za-z0-9*]+\\)}" "\\|"
+		;; Typst calls.  They need to be double-checked.
+		"#[A-Za-z_]" "\\|"
 		;; Clock lines.
 		org-element-clock-line-re-no-group "\\|"
 		;; Lists.
@@ -1276,7 +1309,8 @@ This should be called after the variable `org-link-parameters' has changed."
 	       footnote-definition headline horizontal-rule inlinetask item
 	       keyword latex-environment node-property paragraph plain-list
 	       planning property-drawer quote-block section
-	       special-block src-block table table-row verse-block)
+	       special-block src-block table table-row typst-block
+	       typst-call verse-block)
   "Complete list of element types.")
 
 (defconst org-element-greater-elements
@@ -1289,7 +1323,8 @@ This should be called after the variable `org-link-parameters' has changed."
   '(bold citation citation-reference code entity export-snippet
 	 footnote-reference inline-babel-call inline-src-block italic line-break
 	 latex-fragment link macro radio-target statistics-cookie strike-through
-	 subscript superscript table-cell target timestamp underline verbatim)
+	 subscript superscript table-cell target timestamp typst-fragment
+	 underline verbatim)
   "Complete list of object types.")
 
 (defconst org-element-recursive-objects
@@ -1399,7 +1434,8 @@ Don't modify it, set `org-element-affiliated-keywords' instead.")
 
 (defconst org-element-object-restrictions
   (let* ((minimal-set '(bold code entity italic latex-fragment strike-through
-			     subscript superscript underline verbatim))
+			     subscript superscript typst-fragment underline
+			     verbatim))
 	 (standard-set
 	  (remq 'citation-reference (remq 'table-cell org-element-all-objects)))
 	 (standard-set-no-line-break (remq 'line-break standard-set))
@@ -4168,6 +4204,245 @@ properties."
 	  (org-element-property :value keyword)))
 
 
+;;;; Typst
+;;
+;; Typst code is scanned rather than matched with regexps: brackets
+;; must balance, while strings, escapes and nested math or content
+;; can hold unbalanced brackets and dollar signs.  The scanners below
+;; move point past a construct whose opening delimiter is just behind
+;; point, and return nil when the construct is not closed before the
+;; end of the accessible part of the buffer.
+
+(defun org-element--typst-forward (n)
+  "Move point N characters forward, stopping at the end of the buffer."
+  (goto-char (min (point-max) (+ (point) n))))
+
+(defun org-element--typst-skip-string ()
+  "Move past the Typst string starting at point, with its quotes.
+Return non-nil if the string is closed."
+  (forward-char 1)
+  (catch 'done
+    (while t
+      (skip-chars-forward "^\"\\\\")
+      (cond ((eobp) (throw 'done nil))
+            ((eq (char-after) ?\\) (org-element--typst-forward 2))
+            (t (forward-char 1) (throw 'done t))))))
+
+(defun org-element--typst-skip-raw ()
+  "Move past the Typst raw text starting at point, with its backticks.
+Return non-nil if it is closed."
+  (let ((ticks (progn (looking-at "`+") (match-string 0))))
+    (goto-char (match-end 0))
+    (and (search-forward ticks nil t) t)))
+
+(defun org-element--typst-skip-math ()
+  "Move past Typst math up to and including its closing \"$\".
+Point is just after the opening \"$\".  Return non-nil if the math
+is closed."
+  (catch 'done
+    (while t
+      (skip-chars-forward "^$\\\\\"#")
+      (pcase (char-after)
+        ('nil (throw 'done nil))
+        (?\\ (org-element--typst-forward 2))
+        (?\" (unless (org-element--typst-skip-string) (throw 'done nil)))
+        (?# (unless (org-element--typst-skip-hash) (throw 'done nil)))
+        (?$ (forward-char 1) (throw 'done t))))))
+
+(defun org-element--typst-skip-content ()
+  "Move past Typst markup up to and including its closing \"]\".
+Point is just after the opening \"[\".  Return non-nil if the
+content is closed."
+  (catch 'done
+    (while t
+      (skip-chars-forward "^][\\\\$#`")
+      (pcase (char-after)
+        ('nil (throw 'done nil))
+        (?\\ (org-element--typst-forward 2))
+        (?\[ (forward-char 1)
+             (unless (org-element--typst-skip-content) (throw 'done nil)))
+        (?\] (forward-char 1) (throw 'done t))
+        (?$ (forward-char 1)
+            (unless (org-element--typst-skip-math) (throw 'done nil)))
+        (?# (unless (org-element--typst-skip-hash) (throw 'done nil)))
+        (?` (unless (org-element--typst-skip-raw) (throw 'done nil)))))))
+
+(defun org-element--typst-skip-code (closer)
+  "Move past Typst code up to and including the character CLOSER.
+CLOSER is ?\\) or ?}, and point is just after the matching opening
+bracket.  Return non-nil if the code is closed by CLOSER."
+  (catch 'done
+    (while t
+      (skip-chars-forward "^][(){}\"$/`")
+      (pcase (char-after)
+        ('nil (throw 'done nil))
+        ((or ?\( ?{)
+         (let ((c (if (eq (char-after) ?\() ?\) ?})))
+           (forward-char 1)
+           (unless (org-element--typst-skip-code c) (throw 'done nil))))
+        ((or ?\) ?})
+         (if (eq (char-after) closer)
+             (progn (forward-char 1) (throw 'done t))
+           (throw 'done nil)))
+        (?\[ (forward-char 1)
+             (unless (org-element--typst-skip-content) (throw 'done nil)))
+        (?\] (throw 'done nil))
+        (?\" (unless (org-element--typst-skip-string) (throw 'done nil)))
+        (?$ (forward-char 1)
+            (unless (org-element--typst-skip-math) (throw 'done nil)))
+        (?` (unless (org-element--typst-skip-raw) (throw 'done nil)))
+        (?/ (cond ((eq (char-after (1+ (point))) ?/) (end-of-line))
+                  ((eq (char-after (1+ (point))) ?*)
+                   (unless (search-forward "*/" nil t) (throw 'done nil)))
+                  (t (forward-char 1))))))))
+
+(defun org-element--typst-skip-hash ()
+  "Move past the Typst code introduced by the \"#\" at point.
+Return `call' when it is a name followed by arguments, like
+\"#figure(...)\" or \"#box[...]\", `bare' for anything else that is
+complete, like \"#x\", and nil when brackets do not close."
+  (forward-char 1)
+  (let ((kind 'bare))
+    (cond
+     ((looking-at "[A-Za-z_][A-Za-z0-9_-]*")
+      (goto-char (match-end 0))
+      (catch 'done
+        (while t
+          (pcase (char-after)
+            (?\( (forward-char 1)
+                 (if (org-element--typst-skip-code ?\))
+                     (setq kind 'call)
+                   (throw 'done (setq kind nil))))
+            (?\[ (forward-char 1)
+                 (if (org-element--typst-skip-content)
+                     (setq kind 'call)
+                   (throw 'done (setq kind nil))))
+            (?. (if (looking-at "\\.[A-Za-z_][A-Za-z0-9_-]*")
+                    (goto-char (match-end 0))
+                  (throw 'done nil)))
+            (_ (throw 'done nil)))))
+      kind)
+     ((memq (char-after) '(?\( ?{))
+      (let ((c (if (eq (char-after) ?\() ?\) ?})))
+        (forward-char 1)
+        (and (org-element--typst-skip-code c) kind)))
+     ((eq (char-after) ?\[)
+      (forward-char 1)
+      (and (org-element--typst-skip-content) kind))
+     (t kind))))
+
+(defun org-element--typst-call-end (limit)
+  "Return the end of the Typst call starting on the current line, or nil.
+A Typst call is a line starting with a name and its arguments, like
+\"#figure(...)\", whose brackets balance before LIMIT.  Only blanks
+and a label, like \"<fig:a>\", may follow it on its last line.  The
+end is the beginning of the next line."
+  (save-excursion
+    (save-restriction
+      (forward-line 0)
+      (narrow-to-region (point) (max (point) limit))
+      (skip-chars-forward " \t")
+      (and (eq (char-after) ?#)
+           (eq (org-element--typst-skip-hash) 'call)
+           (looking-at-p "[ \t]*\\(?:<[-_.:[:alnum:]]+>[ \t]*\\)?$")
+           (line-beginning-position 2)))))
+
+(defun org-element-typst-call-parser (limit affiliated)
+  "Parse a Typst call, or return nil if there is none at point.
+
+LIMIT bounds the search.  AFFILIATED is a list of which CAR is
+the buffer position at the beginning of the first affiliated
+keyword and CDR is a plist of affiliated keywords along with
+their value.
+
+Return a new syntax node of `typst-call' type containing `:begin',
+`:end', `:value', `:post-blank' and `:post-affiliated' properties.
+
+Assume point is at the beginning of the call's first line."
+  (when-let* ((code-end (org-element--typst-call-end limit)))
+    (save-excursion
+      (let* ((begin (car affiliated))
+             (code-begin (point))
+             (value
+              (org-element-deferred-create
+               t #'org-element--substring
+               (- code-begin begin)
+               (- code-end begin)))
+             (end (progn (goto-char code-end)
+                         (skip-chars-forward " \r\t\n" limit)
+                         (if (eobp) (point) (line-beginning-position)))))
+        (org-element-create
+         'typst-call
+         (nconc
+          (list :begin begin
+                :end end
+                :value value
+                :post-blank (count-lines code-end end)
+                :post-affiliated code-begin)
+          (cdr affiliated)))))))
+
+(defun org-element-typst-call-interpreter (typst-call _)
+  "Interpret TYPST-CALL element as Org syntax."
+  (org-element-property :value typst-call))
+
+(defun org-element-typst-block-parser (limit affiliated)
+  "Parse a Typst block.
+
+LIMIT bounds the search.  AFFILIATED is a list of which CAR is
+the buffer position at the beginning of the first affiliated
+keyword and CDR is a plist of affiliated keywords along with
+their value.
+
+Return a new syntax node of `typst-block' type containing `:begin',
+`:end', `:parameters', `:value', `:post-blank' and
+`:post-affiliated' properties.
+
+Assume point is at typst-block beginning."
+  (let* ((case-fold-search t))
+    (if (not (save-excursion
+	       (re-search-forward "^[ \t]*#\\+END_TYPST[ \t]*$" limit t)))
+	;; Incomplete block: parse it as a paragraph.
+	(org-element-paragraph-parser limit affiliated)
+      (save-excursion
+	(let* ((contents-end (match-beginning 0))
+	       (parameters
+		(progn
+		  (looking-at "[ \t]*#\\+BEGIN_TYPST\\(?:[ \t]+\\(.*?\\)\\)?[ \t]*$")
+		  (match-string-no-properties 1)))
+	       (begin (car affiliated))
+	       (post-affiliated (point))
+	       (contents-begin (progn (forward-line) (point)))
+	       (pos-before-blank (progn (goto-char contents-end)
+					(forward-line)
+					(point)))
+	       (end (progn (skip-chars-forward " \r\t\n" limit)
+			   (if (eobp) (point) (line-beginning-position))))
+	       (value
+                (org-element-deferred-create
+                 t #'org-element--unescape-substring
+                 (- contents-begin begin)
+                 (- contents-end begin))))
+	  (org-element-create
+           'typst-block
+	   (nconc
+	    (list :begin begin
+		  :end end
+		  :parameters parameters
+		  :value value
+		  :post-blank (count-lines pos-before-blank end)
+		  :post-affiliated post-affiliated)
+	    (cdr affiliated))))))))
+
+(defun org-element-typst-block-interpreter (typst-block _)
+  "Interpret TYPST-BLOCK element as Org syntax."
+  (let ((parameters (org-element-property :parameters typst-block)))
+    (format "#+begin_typst%s\n%s#+end_typst"
+	    (if parameters (concat " " parameters) "")
+	    (org-element-normalize-string
+	     (org-escape-code-in-string
+	      (org-element-property :value typst-block))))))
+
+
 ;;;; LaTeX Environment
 
 (defconst org-element--latex-begin-environment
@@ -4309,6 +4584,9 @@ Assume point is at the beginning of the paragraph."
 			   (format org-element--latex-end-environment
 				   (regexp-quote (match-string 1)))
 			   limit t)))
+		       ((looking-at-p "[ \t]*#[A-Za-z_]")
+			(and org-element-typst-math
+			     (org-element--typst-call-end limit)))
 		       ((looking-at "[ \t]*#\\+\\(\\S-+\\)\\[.*\\]:")
 			(member-ignore-case (match-string 1)
 					    org-element-dual-keywords))
@@ -5233,6 +5511,43 @@ Assume point is at the beginning of the LaTeX fragment."
 (defun org-element-latex-fragment-interpreter (latex-fragment _)
   "Interpret LATEX-FRAGMENT object as Org syntax."
   (org-element-property :value latex-fragment))
+
+
+;;;; Typst Fragment
+
+(defun org-element-typst-fragment-parser ()
+  "Parse Typst math at point, if any.
+
+When at Typst math, return a new syntax node of `typst-fragment'
+type containing `:value', `:begin', `:end', and `:post-blank' as
+properties.  The value includes the dollar signs.  Otherwise,
+return nil.  A dollar sign escaped with a backslash does not start
+math.
+
+Assume point is at the beginning of the fragment."
+  (save-excursion
+    (let ((begin (point)))
+      (when (and (eq (char-after) ?$)
+                 (zerop (% (- begin (progn (skip-chars-backward "\\\\")
+                                           (point)))
+                           2))
+                 (progn (goto-char (1+ begin))
+                        (org-element--typst-skip-math)))
+        (let* ((after-fragment (point))
+               (post-blank (skip-chars-forward " \t")))
+          (org-element-create
+           'typst-fragment
+           (list :value
+                 (org-element-deferred-create
+                  t #'org-element--substring
+                  0 (- after-fragment begin))
+                 :begin begin
+                 :end (point)
+                 :post-blank post-blank)))))))
+
+(defun org-element-typst-fragment-interpreter (typst-fragment _)
+  "Interpret TYPST-FRAGMENT object as Org syntax."
+  (org-element-property :value typst-fragment))
 
 ;;;; Line Break
 
@@ -6291,6 +6606,10 @@ element it has to parse."
 	      ((and (cdr affiliated) (>= (point) limit))
 	       (goto-char (car affiliated))
 	       (org-element-keyword-parser limit nil))
+	      ;; Typst call.
+	      ((and org-element-typst-math
+		    (looking-at-p "[ \t]*#[A-Za-z_]")
+		    (org-element-typst-call-parser limit affiliated)))
               ;; Do a single regexp match do reduce overheads for
               ;; multiple regexp search invocations.
               ((looking-at org-element--current-element-re)
@@ -6314,6 +6633,7 @@ element it has to parse."
 			    ("EXPORT"  #'org-element-export-block-parser)
 			    ("QUOTE"   #'org-element-quote-block-parser)
 			    ("SRC"     #'org-element-src-block-parser)
+			    ("TYPST"   #'org-element-typst-block-parser)
 			    ("VERSE"   #'org-element-verse-block-parser)
 			    (_         #'org-element-special-block-parser))
 			  limit
@@ -6923,8 +7243,11 @@ to an appropriate container (e.g., a paragraph)."
 			          (org-element-export-snippet-parser)))
 		         (?{ (and (memq 'macro restriction)
 			          (org-element-macro-parser)))
-		         (?$ (and (memq 'latex-fragment restriction)
-			          (org-element-latex-fragment-parser)))
+		         (?$ (if org-element-typst-math
+			         (and (memq 'typst-fragment restriction)
+				      (org-element-typst-fragment-parser))
+			       (and (memq 'latex-fragment restriction)
+			            (org-element-latex-fragment-parser))))
 		         (?<
 		          (if (eq (aref result 1) ?<)
 			      (or (and (memq 'radio-target restriction)
@@ -8733,6 +9056,15 @@ latex-environment boundary.  When such a line is modified,
 structure changes in the document may propagate in the whole
 section, possibly making cache invalid.")
 
+(defconst org-element--typst-sensitive-re
+  (concat org-element--cache-sensitive-re "\\|"
+          ;; Typst call boundaries: their first line, and lines
+          ;; ending with a closing bracket, maybe with a label.
+          "^[ \t]*#[A-Za-z_]" "\\|"
+          "[])}][ \t]*\\(?:<[^>\n]*>[ \t]*\\)?$")
+  "Like `org-element--cache-sensitive-re', with `typst-call' boundaries.
+It is used when `org-element-typst-math' is non-nil.")
+
 (defun org-element--cache-before-change (beg end)
   "Detect modifications in sensitive parts of Org buffer.
 BEG and END are the beginning and end of the range of changed
@@ -8766,7 +9098,10 @@ The function returns the new value of `org-element--cache-change-warning'."
 	             (save-match-data
                        (let ((case-fold-search t))
                          (when (re-search-forward
-		                org-element--cache-sensitive-re bottom t)
+		                (if org-element-typst-math
+                                    org-element--typst-sensitive-re
+                                  org-element--cache-sensitive-re)
+                                bottom t)
                            (goto-char beg)
                            (forward-line 0)
                            (let (min-level)
