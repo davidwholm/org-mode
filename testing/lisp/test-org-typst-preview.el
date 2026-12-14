@@ -254,6 +254,19 @@ The buffer is not previewed on start."
                          (font-lock-ensure)
                          (funcall faces (point-min) (point-max)))))))))
 
+(ert-deftest org-typst-preview-block-prefix ()
+  "A block image drops its line's decorations, but keeps org-indent's."
+  (otp-test--with "* H\n#+begin_typst\n#x\n#+end_typst\n"
+    (require 'org-indent)
+    (let ((ov (make-overlay (line-beginning-position 2) (point-max))))
+      (should (equal (org-typst-preview--block-prefix ov) ""))
+      (unwind-protect
+          (progn
+            (org-indent-mode 1)
+            (should (equal (org-typst-preview--block-prefix ov)
+                           (aref org-indent--text-line-prefixes 1))))
+        (org-indent-mode -1)))))
+
 ;;;; Edit buffers
 
 (ert-deftest org-typst-preview-edit-special ()
