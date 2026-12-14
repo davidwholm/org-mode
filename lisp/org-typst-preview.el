@@ -368,9 +368,16 @@ followed by `typst-live-preview-preamble'."
     (typst-live-preview-fragment-at-function . org-typst-preview--fragment-at)
     (typst-live-preview-section-function . org-typst-preview--section)
     (typst-live-preview-preamble-function . org-typst-preview--preamble)
-    (typst-live-preview-code-functions . t))
+    (typst-live-preview-code-functions . t)
+    (typst-live-preview-block-line-prefix . org-typst-preview--block-prefix))
   "The `typst-live-preview' variables set in Org buffers, with their values.")
 
+(defun org-typst-preview--block-prefix (_ov)
+  "Return the line prefix of the image of a block.
+A block image gets none, which drops the decorations of its first
+line, such as the bracket of `org-modern-mode', except with
+`org-indent-mode', whose prefix indents it."
+  (unless (bound-and-true-p org-indent-mode) ""))
 
 ;;;###autoload
 (defun org-typst-preview (&optional arg)
