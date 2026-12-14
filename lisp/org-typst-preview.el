@@ -371,6 +371,7 @@ followed by `typst-live-preview-preamble'."
     (typst-live-preview-code-functions . t))
   "The `typst-live-preview' variables set in Org buffers, with their values.")
 
+
 ;;;###autoload
 (defun org-typst-preview (&optional arg)
   "Toggle or generate Typst and LaTeX previews.
@@ -489,8 +490,9 @@ from \"typst-ts-mode.el\"."
 (defun org-typst-preview--fontify (limit)
   "Highlight the Typst between point and LIMIT.
 This is meant for `font-lock-keywords'; it returns nil, as it does
-all its work at once.  \"#+typst:\" lines override the face of the
-keyword line."
+all its work at once.  The Typst gets the faces it would get in the
+Typst source mode; the faces Org gave it, such as that of a block,
+go under them."
   (when-let* ((org-typst-preview-highlight)
               (settings (org-typst-preview--font-lock-settings))
               (parser (org-typst-preview--parser-function)))
@@ -498,12 +500,21 @@ keyword line."
           (root (treesit-parser-root-node parser)))
       (dolist (range org-typst-preview--ranges)
         (let ((rb (max beg (nth 0 range)))
-              (re (min limit (nth 1 range))))
+              (re (min limit (nth 1 range)))
+              (org-faces nil))
           (when (< rb re)
+            ;; Start from no face, as the source mode does, so that
+            ;; its rules combine as there: a rule without override
+            ;; leaves alone text an earlier rule gave a face.
+            (let ((pos rb))
+              (while (< pos re)
+                (let ((next (next-single-property-change pos 'face nil re)))
+                  (when-let* ((face (get-text-property pos 'face)))
+                    (push (list pos next face) org-faces))
+                  (setq pos next))))
+            (remove-list-of-text-properties rb re '(face))
             (dolist (setting settings)
-              (let ((override (if (eq (nth 2 range) 'keyword)
-                                  t
-                                (treesit-font-lock-setting-override setting))))
+              (let ((override (treesit-font-lock-setting-override setting)))
                 (pcase-dolist (`(,name . ,node)
                                (treesit-query-capture
                                 root (treesit-font-lock-setting-query setting)
@@ -514,7 +525,9 @@ keyword line."
                      (treesit-node-start node) (treesit-node-end node)
                      name override rb re))
                    ((functionp name)
-                    (funcall name node override rb re)))))))))))
+                    (funcall name node override rb re))))))
+            (pcase-dolist (`(,b ,e ,face) org-faces)
+              (font-lock-append-text-property b e 'face face)))))))
   nil)
 
 ;;;; Edit buffers

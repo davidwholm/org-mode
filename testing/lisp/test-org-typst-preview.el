@@ -212,9 +212,47 @@ The buffer is not previewed on start."
       (should (memq 'typst-ts-math-face (funcall face-at "x^2")))
       (should-not (memq 'org-latex-and-related (funcall face-at "x^2")))
       (should (funcall face-at "#figure"))
-      (should (funcall face-at "#let b"))
+      ;; In a block, on top of the block face.
+      (should (memq 'org-block (flatten-tree (funcall face-at "#let b"))))
+      (should (cl-some (lambda (f) (and (symbolp f)
+                                        (string-prefix-p "typst-ts" (symbol-name f))))
+                       (funcall face-at "#let b")))
       ;; Prose stays as it is.
       (should-not (funcall face-at "Prose")))))
+
+(ert-deftest org-typst-preview-highlight-as-source-mode ()
+  "Typst in a block gets the faces of the source mode, over Org's."
+  (let ((text (concat "= Heading\n#let x = 3\n"
+                      "Some *strong* and _emph_ with `raw` and $a^2 + b$.\n"
+                      "// comment\n"
+                      "#figure(rect(fill: red), caption: [Hi]) <fig>\n"
+                      "See @fig and \"quotes\" and #x.\n"
+                      "#if x > 2 { [yes] } else { none }\n- item\n"))
+        (faces (lambda (beg end)
+                 (let (out)
+                   (dotimes (i (- end beg) (nreverse out))
+                     (let ((f (get-text-property (+ beg i) 'face)))
+                       ;; Without Org's block face, (:inherit (org-block)).
+                       (push (cl-set-difference
+                              (if (and (consp f) (keywordp (car f)))
+                                  nil
+                                (flatten-tree f))
+                              '(org-block :inherit))
+                             out)))))))
+    (otp-test--with (concat "#+STARTUP: typst\n\n#+begin_typst\n"
+                            text "#+end_typst\n")
+      (skip-unless (org-typst-preview--font-lock-settings))
+      (let ((mode (org-src-get-lang-mode "typst")))
+        (font-lock-ensure)
+        (goto-char (point-min))
+        (forward-line 3)
+        (should (memq 'org-block (flatten-tree (get-text-property (point) 'face))))
+        (should (equal (funcall faces (point) (+ (point) (length text)))
+                       (with-temp-buffer
+                         (insert text)
+                         (delay-mode-hooks (funcall mode))
+                         (font-lock-ensure)
+                         (funcall faces (point-min) (point-max)))))))))
 
 ;;;; Edit buffers
 
