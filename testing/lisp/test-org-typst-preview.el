@@ -33,7 +33,7 @@
       (overlay-get ov 'typst-live-preview-image)
       (overlay-get ov 'help-echo)))
 
-(defconst otp-test--text "#+STARTUP: typstmath
+(defconst otp-test--text "#+STARTUP: typst
 #+typst: #let a = 1
 
 * Head
@@ -105,7 +105,7 @@ The buffer is not previewed on start."
     (search-forward "Block")
     (let ((entry (typst-live-preview-fragment-at)))
       (should (equal (buffer-substring (nth 0 entry) (nth 1 entry))
-                     "#+begin_typst\n#let b = 2\nBlock $y$ text.\n#+end_typst")))
+                     "#+begin_typst\n#let b = 2\nBlock $y$ text.\n#+end_typst\n")))
     ;; "\$5" is text, and so is the "#+typst:" statement.
     (goto-char (point-min))
     (search-forward "$5")
@@ -123,7 +123,7 @@ The buffer is not previewed on start."
       (should (string-prefix-p "* Other" (buffer-substring (cdr bounds) (point-max)))))))
 
 (ert-deftest org-typst-preview-without-typst-math ()
-  (otp-test--with (replace-regexp-in-string "typstmath" "latexmath" otp-test--text)
+  (otp-test--with (replace-regexp-in-string "STARTUP: typst$" "STARTUP: latex" otp-test--text)
     ;; Blocks and "#+typst:" lines are Typst anyway.
     (should (equal (otp-test--range-texts)
                    '("#let a = 1" "#let b = 2\nBlock $y$ text.")))))
@@ -196,6 +196,25 @@ The buffer is not previewed on start."
     (should-not (treesit-parser-list nil 'typst 'org-typst-preview))
     (should (eq typst-live-preview-parser-function
                 #'typst-live-preview-default-parser))))
+
+;;;; Highlighting
+
+(ert-deftest org-typst-preview-highlight ()
+  (otp-test--with otp-test--text
+    (skip-unless (org-typst-preview--font-lock-settings))
+    (font-lock-ensure)
+    (let ((face-at (lambda (s)
+                     (goto-char (point-min))
+                     (search-forward s)
+                     (ensure-list (get-text-property (match-beginning 0)
+                                                     'face)))))
+      ;; Math, a call and a block get Typst faces, and "$" no LaTeX.
+      (should (memq 'typst-ts-math-face (funcall face-at "x^2")))
+      (should-not (memq 'org-latex-and-related (funcall face-at "x^2")))
+      (should (funcall face-at "#figure"))
+      (should (funcall face-at "#let b"))
+      ;; Prose stays as it is.
+      (should-not (funcall face-at "Prose")))))
 
 ;;;; Edit buffers
 
@@ -276,7 +295,8 @@ The buffer is not previewed on start."
                 (dolist (ov (otp-test--overlays))
                   ;; "a" comes from "#+typst:", "b" from the block.
                   (should-not (overlay-get ov 'help-echo))
-                  (should (eq (car (overlay-get ov 'display)) 'image))))
+                  (should (eq (car (overlay-get ov 'typst-live-preview-image))
+                              'image))))
             (typst-live-preview--watch-release)
             (set-buffer-modified-p nil)
             (setq buffer-file-name nil)))

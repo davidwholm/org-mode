@@ -13,7 +13,7 @@
 ;; for Typst of this Org fork:
 ;;
 ;; - "$...$" math, when `org-element-typst-math' is non-nil, as set
-;;   by "#+STARTUP: typstmath" (a `typst-fragment');
+;;   by "#+STARTUP: typst" (a `typst-fragment');
 ;; - lines starting with a Typst call, like "#figure(...)" (a
 ;;   `typst-call', also only with Typst math);
 ;; - "#+begin_typst" blocks (a `typst-block');
@@ -296,9 +296,14 @@ This is meant for `after-change-functions'."
                         (org-unescape-code-in-string
                          (buffer-substring-no-properties cb ce)))))
     (when (and contents (string-match-p "[^ \t\n]" contents))
-      (list (marker-position (nth 3 range)) (marker-position (nth 4 range))
-            (concat "#[\n" contents "]")
-            nil))))
+      (let ((end (marker-position (nth 4 range))))
+        ;; The entry takes the newline after the block, which the
+        ;; preview shows after its image: see
+        ;; `typst-live-preview--display'.
+        (when (eq (char-after end) ?\n) (cl-incf end))
+        (list (marker-position (nth 3 range)) end
+              (concat "#[\n" contents "]")
+              nil)))))
 
 (defun org-typst-preview--outside-blocks (entries blocks)
   "Return the fragment ENTRIES that do not lie in one of BLOCKS.
@@ -403,6 +408,8 @@ It turns on `typst-live-preview-mode' with an Org front end, see
       (typst-live-preview-mode -1)
       (typst-live-preview-clear-overlays))
     (remove-hook 'after-change-functions #'org-typst-preview--note-change t)
+    (font-lock-remove-keywords nil '((org-typst-preview--fontify)))
+    (font-lock-flush)
     (org-typst-preview--free org-typst-preview--ranges)
     (when (consp org-typst-preview--dirty)
       (set-marker (car org-typst-preview--dirty) nil)
@@ -433,8 +440,82 @@ It turns on `typst-live-preview-mode' with an Org front end, see
     (pcase-dolist (`(,var . ,value) org-typst-preview--front-end)
       (set (make-local-variable var) value))
     (add-hook 'after-change-functions #'org-typst-preview--note-change nil t)
+    (font-lock-add-keywords nil '((org-typst-preview--fontify)) 'append)
+    (font-lock-flush)
     (typst-live-preview-mode 1))))
 
+
+;;;; Highlighting
+;;
+;; The Typst parser of the buffer also highlights its Typst, with the
+;; font-lock queries of the major mode Org uses for Typst source (see
+;; `org-src-lang-modes'), normally `typst-ts-mode'.  Faces apply
+;; within the Typst ranges only, from a function in
+;; `font-lock-keywords'.
+
+(defcustom org-typst-preview-highlight t
+  "Non-nil means highlight the Typst of Org buffers with tree-sitter.
+This uses the font-lock rules of the major mode of Typst source, so
+it needs a tree-sitter Typst mode, such as `typst-ts-mode'."
+  :type 'boolean)
+
+(defvar org-typst-preview--font-lock-settings nil
+  "Typst font-lock settings of the Typst source mode, once found.")
+
+(defun org-typst-preview--font-lock-settings ()
+  "Return the enabled Typst font-lock settings of the Typst source mode.
+The mode's library is loaded if need be, as for \"typst-ts-mode\"
+from \"typst-ts-mode.el\"."
+  (or org-typst-preview--font-lock-settings
+      (setq org-typst-preview--font-lock-settings
+            (let ((mode (org-src-get-lang-mode "typst")))
+              (unless (fboundp mode)
+                (require (intern (string-remove-suffix
+                                  "-mode" (symbol-name mode)))
+                         nil t)
+                (unless (fboundp mode)
+                  (require mode nil t)))
+              (and (fboundp mode)
+                   (with-temp-buffer
+                     (ignore-errors (delay-mode-hooks (funcall mode)))
+                     (cl-remove-if-not
+                      (lambda (setting)
+                        (and (treesit-font-lock-setting-enable setting)
+                             (eq (treesit-query-language
+                                  (treesit-font-lock-setting-query setting))
+                                 'typst)))
+                      (bound-and-true-p treesit-font-lock-settings))))))))
+
+(defun org-typst-preview--fontify (limit)
+  "Highlight the Typst between point and LIMIT.
+This is meant for `font-lock-keywords'; it returns nil, as it does
+all its work at once.  \"#+typst:\" lines override the face of the
+keyword line."
+  (when-let* ((org-typst-preview-highlight)
+              (settings (org-typst-preview--font-lock-settings))
+              (parser (org-typst-preview--parser-function)))
+    (let ((beg (point))
+          (root (treesit-parser-root-node parser)))
+      (dolist (range org-typst-preview--ranges)
+        (let ((rb (max beg (nth 0 range)))
+              (re (min limit (nth 1 range))))
+          (when (< rb re)
+            (dolist (setting settings)
+              (let ((override (if (eq (nth 2 range) 'keyword)
+                                  t
+                                (treesit-font-lock-setting-override setting))))
+                (pcase-dolist (`(,name . ,node)
+                               (treesit-query-capture
+                                root (treesit-font-lock-setting-query setting)
+                                rb re))
+                  (cond
+                   ((facep name)
+                    (treesit-fontify-with-override
+                     (treesit-node-start node) (treesit-node-end node)
+                     name override rb re))
+                   ((functionp name)
+                    (funcall name node override rb re)))))))))))
+  nil)
 
 ;;;; Edit buffers
 ;;
